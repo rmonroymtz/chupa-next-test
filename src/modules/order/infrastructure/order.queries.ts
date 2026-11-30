@@ -177,3 +177,32 @@ export const CUSTOMER_BILLING_DATA_QUERY = /* GraphQL */ `
     }
   }
 `;
+
+/**
+ * One order by number for "Volver a comprar": the item fields the legacy
+ * `useReorder` reads from the order (`toReorderItem`), plus the status the
+ * server checks. Magento's standard `CustomerOrdersFilterInput.number`.
+ */
+export const REORDER_ORDER_QUERY = /* GraphQL */ `
+  query ReorderOrderItems($number: String!) {
+    customer {
+      orders(filter: { number: { eq: $number } }, pageSize: 1) {
+        items {
+          number
+          status
+          items {
+            id
+            product_name
+            product_sale_price {
+              currency
+              value
+            }
+            product_sku
+            product_url_key
+            quantity_ordered
+          }
+        }
+      }
+    }
+  }
+`;

@@ -22,6 +22,8 @@ interface OrderDetailsProps {
   /** `'loading'` until Estafeta answers; `null` when it has nothing (or failed). */
   readonly tracking: EstafetaTracking | null | 'loading';
   readonly billing: ReactNode;
+  /** "Volver a comprar", under the billing block as in the legacy. */
+  readonly reorder?: ReactNode;
 }
 
 const HEADING = 'text-sm font-bold text-ds-text';
@@ -33,7 +35,7 @@ const CARD = 'flex flex-col gap-2 rounded-lg border border-ds-border-subtle p-4'
  * Receipt" button (never implemented) is not ported; item thumbnails are not
  * read (placeholder glyph instead).
  */
-export function OrderDetails({ order, tracking, billing }: OrderDetailsProps) {
+export function OrderDetails({ order, tracking, billing, reorder }: OrderDetailsProps) {
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
       <div className="flex flex-col gap-6">
@@ -64,6 +66,7 @@ export function OrderDetails({ order, tracking, billing }: OrderDetailsProps) {
           </section>
         ) : null}
         {billing}
+        {reorder}
       </div>
     </div>
   );
