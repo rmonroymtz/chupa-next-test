@@ -12,6 +12,13 @@ const actions = vi.hoisted(() => ({
 }));
 vi.mock('@/modules/address/ui/address-actions', () => actions);
 
+const billingActions = vi.hoisted(() => ({
+  listBillingDataAction: vi.fn(),
+  getBillingCatalogsAction: vi.fn(),
+  deleteBillingDataAction: vi.fn(),
+}));
+vi.mock('@/modules/billing/ui/billing-actions', () => billingActions);
+
 const redirect = vi.hoisted(() => vi.fn());
 vi.mock('@/modules/account/ui/browser-redirect', () => ({ redirectBrowser: redirect }));
 
@@ -70,6 +77,9 @@ const card = (name: string) => screen.getByRole('listitem', { name });
 beforeEach(() => {
   actions.listAddressesAction.mockReset();
   actions.deleteAddressAction.mockReset();
+  Object.values(billingActions).forEach((mock) => mock.mockReset());
+  billingActions.listBillingDataAction.mockResolvedValue({ status: 'ok', records: [] });
+  billingActions.getBillingCatalogsAction.mockResolvedValue({ status: 'failed' });
   redirect.mockReset();
   window.localStorage.clear();
 });
@@ -174,6 +184,47 @@ describe('AddressBook', () => {
       ),
     ).toBeTruthy();
     expect(screen.getAllByRole('link', { name: 'Agregar dirección' }).length).toBeGreaterThan(0);
+  });
+
+  it('shows the billing section under the addresses', async () => {
+    actions.listAddressesAction.mockResolvedValue({ status: 'ok', addresses: [HOME] });
+    billingActions.listBillingDataAction.mockResolvedValue({
+      status: 'ok',
+      records: [
+        {
+          id: 3,
+          rfc: 'ABC010101AB1',
+          razonSocial: 'Chupaprecios SA de CV',
+          personType: 'moral',
+          regimenFiscal: '601',
+          postcode: '22010',
+          usoCfdi: 'G03',
+          email: '',
+          isDefault: false,
+          createdAt: '',
+          updatedAt: '',
+        },
+      ],
+    });
+    renderBook();
+
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'DIRECCIONES DE FACTURACIÓN' }),
+    ).toBeTruthy();
+    expect(await screen.findByRole('listitem', { name: 'ABC010101AB1' })).toBeTruthy();
+    expect(billingActions.listBillingDataAction).toHaveBeenCalledWith({ token: 'a.b.c' });
+    expect(card('Ana Pérez')).toBeTruthy();
+  });
+
+  it('shows the billing section in the empty state too', async () => {
+    actions.listAddressesAction.mockResolvedValue({ status: 'ok', addresses: [] });
+    renderBook();
+
+    await screen.findByText('¡Aún no tienes direcciones guardadas!');
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'DIRECCIONES DE FACTURACIÓN' }),
+    ).toBeTruthy();
+    expect(await screen.findByRole('link', { name: 'Agregar RFC' })).toBeTruthy();
   });
 
   it('shows the legacy error when the list cannot be read', async () => {
