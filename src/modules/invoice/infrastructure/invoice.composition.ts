@@ -1,9 +1,14 @@
 import 'server-only';
 import { getBillingService } from '@/modules/billing/infrastructure/billing.composition';
 import {
+  createGuestInvoiceService,
+  type GuestInvoiceService,
+} from '@/modules/invoice/application/guest-invoice-service';
+import {
   createInvoiceService,
   type InvoiceService,
 } from '@/modules/invoice/application/invoice-service';
+import { createMagentoGuestInvoiceGateway } from '@/modules/invoice/infrastructure/magento-guest-invoice-gateway';
 import { createMagentoInvoiceGateway } from '@/modules/invoice/infrastructure/magento-invoice-gateway';
 import { getMagentoClient } from '@/shared/graphql/client';
 import { defaultObservability } from '@/shared/http/observability';
@@ -18,4 +23,15 @@ export function getInvoiceService(): InvoiceService {
     ...defaultObservability('invoice'),
   });
   return service;
+}
+
+let guestService: GuestInvoiceService | undefined;
+
+/** Process-wide guest invoice service (`/facturacion`). Nothing is cached. */
+export function getGuestInvoiceService(): GuestInvoiceService {
+  guestService ??= createGuestInvoiceService({
+    gateway: createMagentoGuestInvoiceGateway(getMagentoClient()),
+    ...defaultObservability('guest-invoice'),
+  });
+  return guestService;
 }
