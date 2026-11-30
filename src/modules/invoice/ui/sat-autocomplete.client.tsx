@@ -6,6 +6,7 @@ import {
   splitSatDescription,
   type SatCode,
 } from '@/modules/invoice/domain/invoice';
+import type { SearchSatCodesResult } from '@/modules/invoice/application/invoice-service';
 import { searchSatCodesAction } from '@/modules/invoice/ui/invoice-actions';
 
 /** Legacy debounce of the SAT search. */
@@ -16,8 +17,16 @@ type Search =
   | { readonly kind: 'loading' }
   | { readonly kind: 'done'; readonly codes: readonly SatCode[] };
 
+/** A SAT code search; the guest page searches without a token. */
+export type SatSearch = (
+  query: string,
+) => Promise<SearchSatCodesResult | { readonly status: 'failed' }>;
+
 interface SatAutocompleteProps {
-  readonly token: string;
+  /** The customer token for the signed-in search (used when `search` is not given). */
+  readonly token?: string | undefined;
+  /** Replaces the signed-in search (guest flow). */
+  readonly search?: SatSearch | undefined;
   /** Accessible name of the text box (one per order line). */
   readonly label: string;
   readonly initialValue: string;
@@ -34,6 +43,7 @@ interface SatAutocompleteProps {
  */
 export function SatAutocomplete({
   token,
+  search: searchCodes,
   label,
   initialValue,
   disabled,
@@ -58,7 +68,8 @@ export function SatAutocomplete({
   function runSearch(query: string): void {
     const request = ++latest.current;
     setSearch({ kind: 'loading' });
-    void searchSatCodesAction({ token, query })
+    const run = searchCodes ?? ((text: string) => searchSatCodesAction({ token, query: text }));
+    void run(query)
       .catch(() => ({ status: 'failed' }) as const)
       .then((result) => {
         if (request !== latest.current) return;
