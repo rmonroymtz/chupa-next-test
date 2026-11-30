@@ -113,6 +113,10 @@ const BREADCRUMB_LABELS: Readonly<Record<string, string>> = {
   support: 'Atención a clientes',
   'saved-payments': 'Mis tarjetas',
   'billing-address': 'Datos de facturación',
+  // The legacy breadcrumb had no labels for the invoice pages (it showed the raw segment).
+  'request-invoice': 'Solicitar factura',
+  'invoice-processing': 'Factura en proceso',
+  'invoice-ready': 'Factura lista',
 };
 
 export interface Crumb {

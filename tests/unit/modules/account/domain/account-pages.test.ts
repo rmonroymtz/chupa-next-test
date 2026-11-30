@@ -98,6 +98,19 @@ describe('buildBreadcrumb', () => {
     expect(buildBreadcrumb('/my-account/support').at(-1)?.label).toBe('Atención a clientes');
   });
 
+  it('labels the invoice pages and hides the order number', () => {
+    expect(buildBreadcrumb('/my-account/request-invoice/000012345')).toEqual([
+      { label: 'Mi cuenta', href: '/my-account' },
+      { label: 'Solicitar factura', href: null },
+    ]);
+    expect(buildBreadcrumb('/my-account/invoice-processing/000012345').at(-1)?.label).toBe(
+      'Factura en proceso',
+    );
+    expect(buildBreadcrumb('/my-account/invoice-ready/000012345').at(-1)?.label).toBe(
+      'Factura lista',
+    );
+  });
+
   it('hides numeric segments and links only real pages on nested paths', () => {
     expect(buildBreadcrumb('/my-account/address-book/edit/42')).toEqual([
       { label: 'Mi cuenta', href: '/my-account' },
