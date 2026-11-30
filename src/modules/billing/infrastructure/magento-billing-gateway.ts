@@ -191,6 +191,7 @@ export function createMagentoBillingGateway(client: MagentoClient): BillingGatew
             codigoPostal: query.postcode,
             nombreRazonSocial: query.name,
             rfc: query.rfc,
+            ...(query.regimenFiscal ? { regimenFiscal: query.regimenFiscal } : {}),
           },
         },
         token,
