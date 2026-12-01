@@ -1,4 +1,11 @@
 import type {
+  GuestFiscalCheck,
+  GuestInvoiceAccess,
+  GuestInvoiceAnswer,
+  GuestOrder,
+  GuestSatCodeAnswer,
+} from '@/modules/invoice/domain/guest-invoice';
+import type {
   InvoiceIssuer,
   InvoiceRecord,
   OrderInvoiceDetails,
@@ -61,4 +68,53 @@ export interface InvoiceGateway {
   searchSatCodes(token: string, query: string): Promise<readonly SatCode[]>;
   updateSatCode(token: string, change: SatCodeChange): Promise<SatCodeUpdate>;
   stampInvoice(token: string, request: StampRequest): Promise<StampAnswer>;
+}
+
+/** The proof of access of every guest operation: Magento checks the pair. */
+export interface GuestOrderKey {
+  readonly orderNumber: string;
+  readonly email: string;
+}
+
+/** What `validateGuestFiscalData` checks. */
+export interface GuestFiscalQuery {
+  readonly rfc: string;
+  /** Razón social or name. */
+  readonly name: string;
+  readonly postcode: string;
+  readonly regimenFiscal: string;
+}
+
+/** The `requestGuestInvoice` input. */
+export interface GuestInvoiceRequest {
+  readonly rfc: string;
+  readonly razonSocial: string;
+  readonly postcode: string;
+  readonly regimenFiscal: string;
+  readonly usoCfdi: string;
+  readonly formaPago: string;
+}
+
+/**
+ * Magento guest invoice operations, without a customer token (custom schema,
+ * unverified on the real Magento: answers are parsed defensively, O1). Every
+ * method rejects with an {@link InvoiceGatewayError}.
+ */
+export interface GuestInvoiceGateway {
+  /** Null when Magento has no order for the pair (it answers a GraphQL error or no order). */
+  getGuestOrder(key: GuestOrderKey): Promise<GuestOrder | null>;
+  /** Null when Magento answers nothing usable. */
+  getGuestInvoiceAccess(key: GuestOrderKey): Promise<GuestInvoiceAccess | null>;
+  validateGuestFiscalData(key: GuestOrderKey, query: GuestFiscalQuery): Promise<GuestFiscalCheck>;
+  /** The order number is also the line's `increment_id` (legacy). */
+  updateGuestSatCode(
+    key: GuestOrderKey,
+    change: { readonly sku: string; readonly code: string },
+  ): Promise<GuestSatCodeAnswer>;
+  requestGuestInvoice(
+    key: GuestOrderKey,
+    request: GuestInvoiceRequest,
+  ): Promise<GuestInvoiceAnswer>;
+  getIssuer(): Promise<InvoiceIssuer | null>;
+  searchSatCodes(query: string): Promise<readonly SatCode[]>;
 }
