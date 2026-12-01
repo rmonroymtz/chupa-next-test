@@ -11,6 +11,8 @@ const actions = vi.hoisted(() => ({
   customerInvoicesAction: vi.fn(),
   estafetaTrackingAction: vi.fn(),
   fiscalDataAction: vi.fn(),
+  confirmReorderAction: vi.fn(),
+  addReorderItemsAction: vi.fn(),
 }));
 vi.mock('@/modules/order/ui/order-actions', () => actions);
 
@@ -250,6 +252,27 @@ describe('OrderHistory', () => {
     renderHistory();
     fireEvent.click(await screen.findByRole('button', { name: 'Detalles del pedido 000000123' }));
     expect(await screen.findByText('Todo está en orden')).toBeTruthy();
+  });
+
+  it('offers Volver a comprar in the details of Complete and Processing orders only', async () => {
+    actions.listOrdersAction.mockResolvedValue(
+      page([
+        order(),
+        order({ id: 'MTI0', number: '000000124', status: 'Processing' }),
+        order({ id: 'MTI1', number: '000000125', status: 'Pending' }),
+      ]),
+    );
+    renderHistory();
+    for (const number of ['000000123', '000000124', '000000125']) {
+      fireEvent.click(await screen.findByRole('button', { name: `Detalles del pedido ${number}` }));
+    }
+    const offered = (number: string) =>
+      within(screen.getByRole('article', { name: `Pedido ${number}` })).queryByRole('button', {
+        name: 'Volver a comprar',
+      });
+    expect(offered('000000123')).toBeTruthy();
+    expect(offered('000000124')).toBeTruthy();
+    expect(offered('000000125')).toBeNull();
   });
 
   it('downloads the invoice zip from the row', async () => {

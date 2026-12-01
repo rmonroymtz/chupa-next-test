@@ -82,6 +82,13 @@ export interface CustomerOrder {
   readonly totals: OrderTotals;
 }
 
+/** What "Volver a comprar" reads of an order, straight from Magento. */
+export interface ReorderOrder {
+  readonly number: string;
+  readonly status: string;
+  readonly items: readonly OrderItem[];
+}
+
 export interface OrdersPage {
   readonly orders: readonly CustomerOrder[];
   readonly currentPage: number;

@@ -17,6 +17,7 @@ import { customerInvoicesAction, estafetaTrackingAction } from '@/modules/order/
 import { OrderBilling } from '@/modules/order/ui/order-billing';
 import { OrderDetails } from '@/modules/order/ui/order-details';
 import { downloadInvoiceZip } from '@/modules/order/ui/invoice-files';
+import { Reorder } from '@/modules/order/ui/reorder.client';
 import { cx } from '@/shared/ui/class-names';
 import { Icon } from '@/shared/ui/icon';
 
@@ -172,6 +173,7 @@ export function OrderRow({ order, token, hasFiscalData, onUnauthorized }: OrderR
                 loading={wantsInvoices && invoices === null}
               />
             }
+            reorder={<Reorder order={order} token={token} onUnauthorized={onUnauthorized} />}
           />
         ) : null}
       </div>

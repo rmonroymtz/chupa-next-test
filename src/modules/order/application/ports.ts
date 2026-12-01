@@ -1,4 +1,9 @@
-import type { BillingRecord, EstafetaTracking, OrdersPage } from '@/modules/order/domain/order';
+import type {
+  BillingRecord,
+  EstafetaTracking,
+  OrdersPage,
+  ReorderOrder,
+} from '@/modules/order/domain/order';
 
 export type OrderGatewayErrorKind = 'not_authorized' | 'failure';
 
@@ -26,4 +31,6 @@ export interface OrderGateway {
    * Minimal read kept here until the billing module owns the fiscal data.
    */
   hasFiscalData(token: string): Promise<boolean>;
+  /** One order of the customer by number, with what "Volver a comprar" reads; `null` when missing. */
+  orderForReorder(token: string, number: string): Promise<ReorderOrder | null>;
 }

@@ -12,6 +12,7 @@ import { useAccountProfile } from '@/modules/account/ui/account-profile';
 import { redirectBrowser } from '@/modules/account/ui/browser-redirect';
 import { browserCartStorage } from '@/modules/cart/ui/pwa-cart-storage';
 import { authHref } from '@/modules/customer/domain/auth-forms';
+import { BillingAddresses } from '@/modules/billing/ui/billing-addresses.client';
 import { Button } from '@/shared/ui/button';
 import { cx } from '@/shared/ui/class-names';
 
@@ -31,8 +32,8 @@ type State =
  * Legacy `AddressBook` (`/my-account/address-book`): the saved addresses as
  * cards, the default shipping address first with a "Principal" badge. A card
  * flips to a confirmation before deleting (the default address cannot be
- * deleted). The legacy "DIRECCIONES DE FACTURACIÓN" (RFC, CFDI) section belongs
- * to the billing phase and is not here.
+ * deleted). The fiscal data ("DIRECCIONES DE FACTURACIÓN") follow, from the
+ * billing module.
  */
 export function AddressBook() {
   const { token } = useAccountProfile();
@@ -120,6 +121,9 @@ export function AddressBook() {
         <Button href={NEW_ADDRESS_PATH} nativeAnchor>
           Agregar dirección
         </Button>
+        <div className="mt-10 w-full text-left">
+          <BillingAddresses />
+        </div>
       </div>
     );
   }
@@ -153,6 +157,9 @@ export function AddressBook() {
           />
         ))}
       </ul>
+      <div className="mt-4">
+        <BillingAddresses />
+      </div>
     </div>
   );
 }

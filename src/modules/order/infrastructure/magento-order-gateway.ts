@@ -19,6 +19,7 @@ import {
   CUSTOMER_INVOICES_QUERY,
   CUSTOMER_ORDERS_QUERY,
   ESTAFETA_TRACKING_QUERY,
+  REORDER_ORDER_QUERY,
 } from '@/modules/order/infrastructure/order.queries';
 import { MagentoRequestError, type MagentoClient } from '@/shared/graphql/client';
 
@@ -231,6 +232,21 @@ export function createMagentoOrderGateway(client: MagentoClient): OrderGateway {
         token,
       );
       return records(data?.customerBillingData).length > 0;
+    },
+
+    async orderForReorder(token, number) {
+      const data = await call<{ customer: { orders?: unknown } | null } | null>(
+        'ReorderOrderItems',
+        REORDER_ORDER_QUERY,
+        { number },
+        token,
+      );
+      const order = records(asRecord(data?.customer?.orders)?.items).find(
+        (candidate) => asText(candidate.number) === number,
+      );
+      return order
+        ? { number, status: asString(order.status), items: records(order.items).map(mapItem) }
+        : null;
     },
   };
 }

@@ -351,3 +351,60 @@ describe('createMagentoOrderGateway hasFiscalData', () => {
     await expect(setup().gateway.hasFiscalData(TOKEN)).resolves.toBe(false);
   });
 });
+
+describe('createMagentoOrderGateway orderForReorder', () => {
+  it('reads one order by number with its status and items', async () => {
+    const captured = respondWith({
+      data: {
+        customer: {
+          orders: {
+            items: [
+              {
+                number: '000000123',
+                status: 'Complete',
+                items: [
+                  {
+                    id: 'i1',
+                    product_name: 'Camisa',
+                    product_sale_price: money(199.5),
+                    product_sku: 'B0ABC|7',
+                    product_url_key: 'ebay-b0abc-camisa',
+                    quantity_ordered: 2,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    });
+    await expect(setup().gateway.orderForReorder(TOKEN, '000000123')).resolves.toEqual({
+      number: '000000123',
+      status: 'Complete',
+      items: [
+        {
+          id: 'i1',
+          name: 'Camisa',
+          sku: 'B0ABC|7',
+          urlKey: 'ebay-b0abc-camisa',
+          salePrice: money(199.5),
+          options: [],
+          quantity: 2,
+        },
+      ],
+    });
+    expect(captured[0]?.body.operationName).toBe('ReorderOrderItems');
+    expect(captured[0]?.body.variables).toEqual({ number: '000000123' });
+    expect(captured[0]?.authorization).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it('answers null when the customer has no such order', async () => {
+    respondWith({ data: { customer: { orders: { items: [] } } } });
+    await expect(setup().gateway.orderForReorder(TOKEN, '9')).resolves.toBeNull();
+  });
+
+  it('maps a rejected token to not_authorized', async () => {
+    respondWith({ errors: [{ message: "The current customer isn't authorized." }], data: null });
+    expect(await kindOf(setup().gateway.orderForReorder(TOKEN, '1'))).toBe('not_authorized');
+  });
+});
