@@ -50,6 +50,8 @@ export interface FiscalDataQuery {
   readonly postcode: string;
   /** Razón social or name. */
   readonly name: string;
+  /** Sent by the invoice request (legacy); the fiscal data form validates without it. */
+  readonly regimenFiscal?: string;
 }
 
 /** The `validarDatosFiscales` answer. Missing RFC details read as not valid. */

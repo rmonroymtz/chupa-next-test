@@ -201,7 +201,7 @@ describe('createMagentoBillingGateway validation', () => {
     await expect(setup().gateway.isRfcListed(TOKEN, 'ABC010101AB1')).resolves.toBe(false);
   });
 
-  it('sends validarDatosFiscales without the regimen and reads the rfc details as list or object', async () => {
+  it('sends validarDatosFiscales with the regimen only when given and reads the rfc details as list or object', async () => {
     const captured = respondWith({
       data: {
         validarDatosFiscales: {
@@ -228,6 +228,20 @@ describe('createMagentoBillingGateway validation', () => {
         codigoPostal: '22010',
         nombreRazonSocial: 'Chupaprecios SA de CV',
         rfc: 'ABC010101AB1',
+      },
+    });
+
+    // The invoice request sends the chosen regimen too (legacy createBillingDetailsInput).
+    const withRegimen = respondWith({
+      data: { validarDatosFiscales: { codigo: '200', mensaje: 'OK', rfc: [] } },
+    });
+    await setup().gateway.validateFiscalData(TOKEN, { ...query, regimenFiscal: '601' });
+    expect(withRegimen[0]?.body.variables).toEqual({
+      billingDetails: {
+        codigoPostal: '22010',
+        nombreRazonSocial: 'Chupaprecios SA de CV',
+        rfc: 'ABC010101AB1',
+        regimenFiscal: '601',
       },
     });
 
