@@ -126,6 +126,7 @@ export async function startMockBackends(config: MockBackendsConfig): Promise<Moc
   let menuDelayMs = config.menuDelayMs ?? 0;
   const carts = new Map<string, MockCartItem[]>();
   let customerState = initialCustomerState();
+  let orderState = initialOrderState();
 
   const magento = createServer((req, res) => {
     if (req.method === 'GET' && req.url?.startsWith(MOCK_SOCIAL_LOGIN_PATH)) {
@@ -297,6 +298,11 @@ export async function startMockBackends(config: MockBackendsConfig): Promise<Moc
           storeConfig === 'outage'
             ? { status: 503, body: { message: 'Service Unavailable' } }
             : { status: 200, body: { data: { storeConfig } } };
+      } else if (ORDER_INVOICE_OPERATIONS.has(operation)) {
+        response = {
+          status: 200,
+          body: answerOrderInvoice(operation, variables, req.headers.authorization, orderState),
+        };
       } else if (operation === 'generateMagentoSku') {
         response = {
           status: 200,
@@ -396,6 +402,7 @@ export async function startMockBackends(config: MockBackendsConfig): Promise<Moc
       calls.length = 0;
       carts.clear();
       customerState = initialCustomerState();
+      orderState = initialOrderState();
     },
     close: async () => {
       await Promise.all([close(magento), close(chapi)]);
@@ -818,3 +825,633 @@ function answerCart(
     ? { data: { updateCartItems: { cart } } }
     : { data: { cart } };
 }
+
+/*
+ * Phase 6: order history, fiscal data and invoicing. Every operation is a
+ * custom Magento one (not in the cached schema): the shapes follow the
+ * Next gateways (`src/modules/{order,billing,invoice}/infrastructure`).
+ */
+
+/** Orders of the mock customer, newest first (see {@link initialOrderState}). */
+export const MOCK_ORDERS = {
+  /** Complete two days ago, not invoiced, an external (eBay) product with Estafeta tracking. */
+  toInvoice: '000000103',
+  /** Complete ten days ago, already invoiced (PDF and XML). */
+  invoiced: '000000102',
+  /** Canceled ninety days ago. */
+  canceled: '000000101',
+} as const;
+
+/** The guest `/facturacion` order and the email it was bought with. */
+export const MOCK_GUEST_ORDER = { number: '000000201', email: 'invitado@example.mx' } as const;
+
+/** The fiscal data record the mock customer starts with. */
+export const MOCK_FISCAL_RFC = 'PEGA900101AB1';
+
+/** An RFC `validateRfc` lists (blacklisted). */
+export const MOCK_BLACKLISTED_RFC = 'NEGR800101AB1';
+
+/** Minimal PDF and CFDI XML of the mock invoices (base64 PDF, raw XML). */
+const MOCK_INVOICE_PDF = Buffer.from('%PDF-1.4\n% mock invoice\n%%EOF\n').toString('base64');
+const MOCK_INVOICE_XML = '<?xml version="1.0" encoding="UTF-8"?><cfdi:Comprobante Version="4.0"/>';
+
+interface MockOrderState {
+  orders: Record<string, unknown>[];
+  billingData: Record<string, unknown>[];
+  nextBillingId: number;
+  /** Selected SAT code by `${increment}:${sku}` (signed-in and guest lines). */
+  satCodes: Record<string, string>;
+}
+
+/** Local `YYYY-MM-DD HH:MM:SS`, `days` before now (Magento's `order_date` format). */
+function magentoDate(days: number): string {
+  const date = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:00`;
+}
+
+const money = (value: number) => ({ currency: 'MXN', value });
+
+const MOCK_ORDER_ADDRESS = {
+  city: 'Tijuana',
+  country_code: 'MX',
+  firstname: 'Ana',
+  lastname: 'Pérez',
+  postcode: '22010',
+  region: 'Baja California',
+  street: ['Av. Revolución 123'],
+  telephone: '6643119682',
+};
+
+/** A stamped CFDI record (`billing_data` / `customerInvoices`). */
+function stampedRecord(orderNumber: string): Record<string, unknown> {
+  return {
+    cfdiXml: MOCK_INVOICE_XML,
+    createdAt: magentoDate(1),
+    errorMessage: null,
+    invoiceId: `INV-${orderNumber}`,
+    orderIncrementId: orderNumber,
+    pdf: MOCK_INVOICE_PDF,
+    requestId: `REQ-${orderNumber}`,
+    rfc: MOCK_FISCAL_RFC,
+    status: 'completed',
+    timbre: null,
+    timbreXml: null,
+    updatedAt: magentoDate(1),
+    uuid: `0000000-${orderNumber}`,
+    zip: null,
+  };
+}
+
+function mockOrder(
+  number: string,
+  days: number,
+  status: string,
+  item: Record<string, unknown>,
+  billing: Record<string, unknown>[],
+): Record<string, unknown> {
+  const price = (item.product_sale_price as { value: number }).value;
+  return {
+    billing_address: MOCK_ORDER_ADDRESS,
+    billing_data: billing,
+    id: `order-${number}`,
+    invoices: billing.length > 0 ? [{ id: `invoice-${number}` }] : [],
+    items: [item],
+    number,
+    order_date: magentoDate(days),
+    payment_methods: [{ name: 'Tarjeta de crédito', type: 'openpay_cards', additional_data: [] }],
+    shipments:
+      status === 'Complete'
+        ? [{ id: `ship-${number}`, tracking: [{ number: `EST${number}` }] }]
+        : [],
+    shipping_address: MOCK_ORDER_ADDRESS,
+    shipping_method: 'Estafeta - Terrestre',
+    status,
+    state: status.toLowerCase(),
+    purchase_order: null,
+    total: {
+      discounts: [],
+      grand_total: money(price + 50),
+      subtotal: money(price),
+      total_shipping: money(50),
+      total_tax: money(0),
+    },
+  };
+}
+
+function initialOrderState(): MockOrderState {
+  return {
+    orders: [
+      mockOrder(
+        MOCK_ORDERS.toInvoice,
+        2,
+        'Complete',
+        {
+          id: 'item-103',
+          product_name: 'Gildan Heavy Cotton T-Shirt',
+          product_sale_price: money(450),
+          // The scraped eBay product the local stack's CHAPI knows (`local-products.ts`).
+          product_sku: '126981644035|428130345038',
+          product_url_key: 'ebay-126981644035-gildan-heavy-cotton-t-shirt',
+          selected_options: [],
+          quantity_ordered: 1,
+        },
+        [],
+      ),
+      mockOrder(
+        MOCK_ORDERS.invoiced,
+        10,
+        'Complete',
+        {
+          id: 'item-102',
+          product_name: 'Lámpara de escritorio',
+          product_sale_price: money(300),
+          product_sku: 'B0E2ELAMP1',
+          product_url_key: 'amazon-B0E2ELAMP1-desk-lamp',
+          selected_options: [],
+          quantity_ordered: 2,
+        },
+        [stampedRecord(MOCK_ORDERS.invoiced)],
+      ),
+      mockOrder(
+        MOCK_ORDERS.canceled,
+        90,
+        'Canceled',
+        {
+          id: 'item-101',
+          product_name: 'Taladro inalámbrico',
+          product_sale_price: money(1200),
+          product_sku: 'B0DRILL001',
+          product_url_key: 'amazon-B0DRILL001-taladro',
+          selected_options: [],
+          quantity_ordered: 1,
+        },
+        [],
+      ),
+    ],
+    billingData: [
+      {
+        entity_id: 1,
+        rfc: MOCK_FISCAL_RFC,
+        razon_social: 'Ana Pérez García',
+        persona_tipo: 'fisica',
+        regimen_fiscal: '612',
+        codigo_postal: '22010',
+        uso_cfdi: 'G03',
+        email: 'ana.perez@example.mx',
+        is_default: 1,
+        created_at: '2026-01-10 10:00:00',
+        updated_at: '2026-01-10 10:00:00',
+      },
+    ],
+    nextBillingId: 2,
+    satCodes: {},
+  };
+}
+
+const MOCK_REGIMENES = [
+  {
+    key: '601',
+    value: 'General de Ley Personas Morales',
+    fisica: false,
+    moral: true,
+    usos: 'G01,G03',
+  },
+  {
+    key: '612',
+    value: 'Personas Físicas con Actividades Empresariales y Profesionales',
+    fisica: true,
+    moral: false,
+    usos: 'G01,G03,S01',
+  },
+  {
+    key: '626',
+    value: 'Régimen Simplificado de Confianza',
+    fisica: true,
+    moral: true,
+    usos: 'G03',
+  },
+];
+
+const MOCK_USOS_CFDI = [
+  { key: 'G01', value: 'Adquisición de mercancías', fisica: true, moral: true },
+  { key: 'G03', value: 'Gastos en general', fisica: true, moral: true },
+  { key: 'S01', value: 'Sin efectos fiscales', fisica: true, moral: true },
+];
+
+const MOCK_SAT_CODES = [
+  { codigo: '53102500', descripcion: '53102500 - Ropa y accesorios', campo1: '' },
+  { codigo: '39111500', descripcion: '39111500 - Iluminación de interiores', campo1: '' },
+  { codigo: '27112700', descripcion: '27112700 - Herramientas eléctricas', campo1: '' },
+];
+
+const MOCK_ISSUER = {
+  rfc: 'CHU180101AB2',
+  business_name: 'CHUPAPRECIOS SA DE CV',
+  fiscal_regime: '601 - General de Ley Personas Morales',
+  address: {
+    street: 'Blvd. Agua Caliente',
+    exterior_number: '100',
+    interior_number: '',
+    neighborhood: 'Hipódromo',
+    postal_code: '22020',
+    city: 'Tijuana',
+    state: 'Baja California',
+    country: 'México',
+  },
+  logo_base64: null,
+};
+
+/** The SAT check of a valid RFC: the legacy `validarDatosFiscales` / guest shape. */
+const VALID_FISCAL_CHECK = (rfc: string) => ({
+  codigo: '200',
+  mensaje: 'Datos fiscales válidos',
+  rfc: [{ esValido: true, estatus: '', rfc, usosCFDIPermitidos: 'G01,G03,S01' }],
+});
+
+/** Invoice lines (`getOrderInvoiceDetails` / guest items) of an order, with their SAT codes. */
+function invoiceLine(
+  state: MockOrderState,
+  increment: string,
+  item: Record<string, unknown>,
+): Record<string, unknown> {
+  const sku = String(item.product_sku);
+  const selected = state.satCodes[`${increment}:${sku}`] ?? '';
+  return {
+    sat_suggestions: [
+      { codigo_sat: '53102500', description: 'Ropa y accesorios', confidence: 0.92, rank: 1 },
+      {
+        codigo_sat: '39111500',
+        description: 'Iluminación de interiores',
+        confidence: 0.4,
+        rank: 2,
+      },
+    ],
+    selected_codigo_sat: selected,
+    selected_codigo_sat_description:
+      MOCK_SAT_CODES.find((code) => code.codigo === selected)?.descripcion.split(' - ')[1] ?? '',
+  };
+}
+
+const GUEST_ORDER_ITEM = {
+  product_name: 'Audífonos inalámbricos',
+  product_sku: 'B0GUESTAUD',
+  quantity_ordered: 1,
+  product_sale_price: money(899),
+  product: { uid: 'guest-product-1', image: { url: '' } },
+};
+
+/** The mock customer's phase 6 operations; the guest ones need no token. */
+function answerOrderInvoice(
+  operation: string,
+  variables: Record<string, unknown>,
+  authorization: string | undefined,
+  state: MockOrderState,
+): unknown {
+  const guest = answerGuestInvoice(operation, variables, state);
+  if (guest !== undefined) return guest;
+  // Catalogs, issuer and SAT search also serve the guest page (no token).
+  if (operation === 'getFiscalRegiment') return { data: { regimenesFiscales: MOCK_REGIMENES } };
+  if (operation === 'getCfdis') return { data: { getCfdis: MOCK_USOS_CFDI } };
+  if (operation === 'GetInvoiceIssuerData') return { data: { getInvoiceIssuerData: MOCK_ISSUER } };
+  if (operation === 'GetSatCodes') {
+    const query = String(variables.query ?? '').toLowerCase();
+    return {
+      data: {
+        searchSatCodes: MOCK_SAT_CODES.filter(
+          (code) => code.codigo.startsWith(query) || code.descripcion.toLowerCase().includes(query),
+        ),
+      },
+    };
+  }
+  if (authorization !== `Bearer ${MOCK_CUSTOMER_TOKEN}`) return NOT_AUTHORIZED;
+
+  const orderByNumber = (number: unknown) =>
+    state.orders.find((order) => order.number === String(number));
+
+  switch (operation) {
+    case 'GetCustomerOrders': {
+      const pageSize = Number(variables.pageSize) || 10;
+      const currentPage = Number(variables.currentPage) || 1;
+      const start = (currentPage - 1) * pageSize;
+      return {
+        data: {
+          customer: {
+            orders: {
+              items: state.orders.slice(start, start + pageSize),
+              page_info: {
+                current_page: currentPage,
+                total_pages: Math.max(1, Math.ceil(state.orders.length / pageSize)),
+              },
+              total_count: state.orders.length,
+            },
+          },
+        },
+      };
+    }
+    case 'ReorderOrderItems':
+    case 'Customer': {
+      const order = orderByNumber(variables.number ?? variables.incrementId);
+      return { data: { customer: { orders: { items: order ? [order] : [] } } } };
+    }
+    case 'CustomerInvoices': {
+      const order = orderByNumber(variables.incrementId);
+      const records = (order?.billing_data ?? []) as Record<string, unknown>[];
+      // An order without a CFDI answers one pending record (what the details block reads).
+      return {
+        data: {
+          customerInvoices: order
+            ? records.length > 0
+              ? records
+              : [{ status: 'pending', orderIncrementId: order.number }]
+            : [],
+        },
+      };
+    }
+    case 'estafetaTrackingHistory': {
+      const order = orderByNumber(variables.incrementId);
+      if (!order || order.status !== 'Complete') return { data: { estafetaTrackingHistory: [] } };
+      const delivery = magentoDate(-5).slice(0, 10);
+      return {
+        data: {
+          estafetaTrackingHistory: [
+            {
+              carrier: 'estafeta',
+              carrier_title: 'Estafeta',
+              service: 'Terrestre',
+              status: 'EN_TRANSITO',
+              signedby: null,
+              deliverydate: delivery,
+              deliverytime: null,
+              delivery_location: null,
+              progressdetail: [
+                {
+                  activity: 'En tránsito',
+                  deliverylocation: 'Tijuana',
+                  deliverytime: '10:30:00',
+                  deliverydate: magentoDate(1).slice(0, 10),
+                },
+              ],
+              tracking_number: `EST${String(order.number)}`,
+            },
+          ],
+        },
+      };
+    }
+    case 'CustomerInvoiceAddresses':
+      return { data: { customerBillingData: state.billingData } };
+    case 'validateRfcQuery':
+      return {
+        data: {
+          validateRfc:
+            variables.customerRfc === MOCK_BLACKLISTED_RFC
+              ? [{ nombre: 'Lista negra', nombreTimbrado: '', rfc: MOCK_BLACKLISTED_RFC }]
+              : null,
+        },
+      };
+    case 'validateBillingDetails': {
+      const input = (variables.billingDetails ?? {}) as Record<string, unknown>;
+      return { data: { validarDatosFiscales: VALID_FISCAL_CHECK(String(input.rfc)) } };
+    }
+    case 'createBillingData': {
+      const id = state.nextBillingId++;
+      const input = (variables.billingAddress ?? {}) as Record<string, unknown>;
+      state.billingData.push({
+        ...input,
+        entity_id: id,
+        email: 'ana.perez@example.mx',
+        is_default: 0,
+        created_at: magentoDate(0),
+        updated_at: magentoDate(0),
+      });
+      return { data: { createBillingData: { entity_id: id, created_at: magentoDate(0) } } };
+    }
+    case 'updateBillingData': {
+      const index = state.billingData.findIndex(
+        (entry) => entry.entity_id === Number(variables.entityId),
+      );
+      if (index === -1) return { errors: [{ message: 'Billing data not found' }], data: null };
+      const input = (variables.billingAddress ?? {}) as Record<string, unknown>;
+      state.billingData[index] = {
+        ...state.billingData[index],
+        ...input,
+        updated_at: magentoDate(0),
+      };
+      return { data: { updateBillingData: { updated_at: magentoDate(0) } } };
+    }
+    case 'deleteBillingData': {
+      const before = state.billingData.length;
+      state.billingData = state.billingData.filter(
+        (entry) => entry.entity_id !== Number(variables.entityId),
+      );
+      return { data: { deleteBillingData: state.billingData.length < before } };
+    }
+    case 'GetOrderInvoiceDetails': {
+      const order = orderByNumber(variables.incrementId);
+      if (!order) return { data: { getOrderInvoiceDetails: null } };
+      const total = (order.total as { grand_total: { value: number } }).grand_total.value;
+      const stamped = ((order.billing_data ?? []) as Record<string, unknown>[]).some(
+        (entry) => entry.uuid,
+      );
+      return {
+        data: {
+          getOrderInvoiceDetails: {
+            order_increment_id: order.number,
+            order_id: order.id,
+            order_date: order.order_date,
+            grand_total: total,
+            subtotal: total,
+            tax_amount: 0,
+            discount_amount: 0,
+            can_request_invoice: order.status === 'Complete' && !stamped,
+            classification_status: 'classified',
+            items: (order.items as Record<string, unknown>[]).map((item) => ({
+              order_item_id: item.id,
+              sku: item.product_sku,
+              name: item.product_name,
+              qty: item.quantity_ordered,
+              price: (item.product_sale_price as { value: number }).value,
+              row_total:
+                (item.product_sale_price as { value: number }).value *
+                Number(item.quantity_ordered),
+              tax_amount: 0,
+              discount_amount: 0,
+              ...invoiceLine(state, String(order.number), item),
+            })),
+          },
+        },
+      };
+    }
+    case 'UpdateOrderItemSatCode': {
+      const input = (variables.input ?? {}) as Record<string, unknown>;
+      const code = String(input.codigo_sat);
+      state.satCodes[`${String(input.increment_id)}:${String(input.sku)}`] = code;
+      return {
+        data: {
+          updateOrderItemSatCode: {
+            success: true,
+            message: 'Clave SAT actualizada',
+            sku: input.sku,
+            codigo_sat: code,
+            sat_description:
+              MOCK_SAT_CODES.find((entry) => entry.codigo === code)?.descripcion ?? '',
+          },
+        },
+      };
+    }
+    case 'StampInvoice': {
+      const input = (variables.input ?? {}) as Record<string, unknown>;
+      const order = orderByNumber(input.incrementID);
+      if (!order) return { errors: [{ message: 'Order not found' }], data: null };
+      const record = stampedRecord(String(order.number));
+      order.billing_data = [record];
+      order.invoices = [{ id: `invoice-${String(order.number)}` }];
+      return {
+        data: {
+          stampInvoice: {
+            success: true,
+            message: 'Factura timbrada',
+            pdfBase64: record.pdf,
+            xmlBase64: Buffer.from(MOCK_INVOICE_XML).toString('base64'),
+            pdfUrl: null,
+            status: 'completed',
+            requestId: record.requestId,
+            invoiceId: record.invoiceId,
+            validationUrl: null,
+            missingProducts: null,
+          },
+        },
+      };
+    }
+    default:
+      return { errors: [{ message: `Unknown operation ${operation}` }], data: null };
+  }
+}
+
+/** The guest `/facturacion` operations; `undefined` for any other operation. */
+function answerGuestInvoice(
+  operation: string,
+  variables: Record<string, unknown>,
+  state: MockOrderState,
+): unknown {
+  const matches = (number: unknown, email: unknown) =>
+    String(number) === MOCK_GUEST_ORDER.number &&
+    String(email).toLowerCase() === MOCK_GUEST_ORDER.email;
+  const { number } = MOCK_GUEST_ORDER;
+  switch (operation) {
+    case 'GetGuestOrder':
+      if (!matches(variables.number, variables.email)) {
+        return {
+          errors: [{ message: 'Please login to view the order.' }],
+          data: { guestOrder: null },
+        };
+      }
+      return {
+        data: {
+          guestOrder: {
+            number,
+            order_date: magentoDate(3),
+            status: 'Complete',
+            token: 'mock-guest-order-token',
+            billing_address: { ...MOCK_ORDER_ADDRESS, firstname: 'Invitado' },
+            shipping_address: { ...MOCK_ORDER_ADDRESS, firstname: 'Invitado' },
+            items: [{ ...GUEST_ORDER_ITEM, ...invoiceLine(state, number, GUEST_ORDER_ITEM) }],
+            total: {
+              subtotal: money(899),
+              total_shipping: money(50),
+              grand_total: money(949),
+              discounts: [],
+            },
+          },
+        },
+      };
+    case 'GetGuestInvoiceAccess':
+      return {
+        data: {
+          guestInvoiceAccess: matches(variables.orderNumber, variables.email)
+            ? {
+                status: 'ELIGIBLE',
+                invoice_max_days: 60,
+                saved_fiscal_data: null,
+                invoices: [],
+                request_status: null,
+              }
+            : {
+                status: 'DATA_MISMATCH',
+                invoice_max_days: 60,
+                saved_fiscal_data: null,
+                invoices: [],
+              },
+        },
+      };
+    case 'ValidateGuestFiscalData':
+      if (!matches(variables.orderNumber, variables.email)) return NOT_AUTHORIZED;
+      return { data: { validateGuestFiscalData: VALID_FISCAL_CHECK(String(variables.rfc)) } };
+    case 'UpdateGuestOrderItemSatCode': {
+      if (!matches(variables.orderNumber, variables.email)) return NOT_AUTHORIZED;
+      const code = String(variables.codigoSat);
+      state.satCodes[`${number}:${String(variables.sku)}`] = code;
+      const description = MOCK_SAT_CODES.find((entry) => entry.codigo === code)?.descripcion ?? '';
+      return {
+        data: {
+          updateGuestOrderItemSatCode: {
+            success: true,
+            message: 'Clave SAT actualizada',
+            sku: variables.sku,
+            codigo_sat: code,
+            sat_description: description,
+            selected_codigo_sat: code,
+            selected_codigo_sat_description: description,
+          },
+        },
+      };
+    }
+    case 'RequestGuestInvoice':
+      if (!matches(variables.orderNumber, variables.email)) return NOT_AUTHORIZED;
+      return {
+        data: {
+          requestGuestInvoice: {
+            success: true,
+            status: 'completed',
+            requestId: `REQ-${number}`,
+            invoiceId: `INV-${number}`,
+            message: 'Factura generada',
+            pdfBase64: MOCK_INVOICE_PDF,
+            xmlBase64: Buffer.from(MOCK_INVOICE_XML).toString('base64'),
+          },
+        },
+      };
+    default:
+      return undefined;
+  }
+}
+
+const ORDER_INVOICE_OPERATIONS = new Set([
+  // Orders (`order.queries.ts`).
+  'GetCustomerOrders',
+  'CustomerInvoices',
+  'estafetaTrackingHistory',
+  'CustomerInvoiceAddresses',
+  'ReorderOrderItems',
+  // Fiscal data (`billing.queries.ts`).
+  'getFiscalRegiment',
+  'getCfdis',
+  'validateRfcQuery',
+  'validateBillingDetails',
+  'createBillingData',
+  'updateBillingData',
+  'deleteBillingData',
+  // Signed-in invoices (`invoice.queries.ts`).
+  'Customer',
+  'GetOrderInvoiceDetails',
+  'GetInvoiceIssuerData',
+  'GetSatCodes',
+  'UpdateOrderItemSatCode',
+  'StampInvoice',
+  // Guest `/facturacion`.
+  'GetGuestOrder',
+  'GetGuestInvoiceAccess',
+  'ValidateGuestFiscalData',
+  'UpdateGuestOrderItemSatCode',
+  'RequestGuestInvoice',
+]);

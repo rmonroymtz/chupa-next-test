@@ -101,4 +101,4 @@ Numbers refer to the specs and open points in `odd/tasks/phase-5-account.md`.
 
 ## Next step
 
-Apply the edge change in [phase 5 routing](routing/phase-5.md) on staging (after phases 3 and 4), run its checklist and the phase 5 smoke, then production. What the edge still sends to the PWA is orders, quotes, saved cards, billing and invoices, and the checkout.
+Apply the edge change in [phase 5 routing](routing/phase-5.md) on staging (after phases 3 and 4), run its checklist and the phase 5 smoke, then production. What the edge still sends to the PWA is orders, quotes, saved cards, billing and invoices, and the checkout. Orders and invoicing move in [phase 6](routing/phase-6.md) (see the [phase 6 report](phase-6-report.md)).

@@ -174,4 +174,4 @@ pnpm test:e2e --project local        # account flow against mock Magento
 
 ## Next step
 
-Phase 5 leaves orders, quotes, saved cards, billing and the checkout on the PWA. See the [phase 5 report](../phase-5-report.md).
+Phase 5 leaves orders, quotes, saved cards, billing and the checkout on the PWA. See the [phase 5 report](../phase-5-report.md). Orders and invoicing move in [phase 6](phase-6.md).
